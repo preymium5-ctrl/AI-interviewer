@@ -85,6 +85,7 @@ The website and the server are published separately:
   | `LINGO_LLM_KEY` | *(your API key)* | Add it yourself in Railway's Variables tab |
   | `LINGO_LLM_SYSTEM` | `0` | Gemma on the Gemini API has no system role |
   | `LINGO_LLM_JSON` | `0` | ...and no JSON-schema mode |
+  | `LINGO_LLM_REASONING` | `low` | Only for reasoning models such as GPT-5 (leave unset for Gemma) |
   | `LINGO_ORIGINS` | `https://your-site.vercel.app` | The website allowed to call the server |
   | `LINGO_MAX_STARTS_PER_HOUR` | `10` | Interviews per visitor per hour |
 

@@ -35,6 +35,9 @@ LLM_KEY = os.getenv("LINGO_LLM_KEY", "")  # API key for a hosted model (not need
 # Some hosted models (Gemma on the Gemini API) reject system messages or JSON-schema replies.
 LLM_SYSTEM = os.getenv("LINGO_LLM_SYSTEM", "1") != "0"
 LLM_JSON = os.getenv("LINGO_LLM_JSON", "1") != "0"
+# For reasoning models (GPT-5, o-series): "minimal", "low", ... Sends reasoning_effort and
+# max_completion_tokens instead of temperature and max_tokens, which those models reject.
+LLM_REASONING = os.getenv("LINGO_LLM_REASONING", "").strip()
 VISION = os.getenv("LINGO_VISION", "1") != "0"
 WHISPER_MODEL = os.getenv("LINGO_WHISPER", "small")
 VOICE_PATH = Path(os.getenv("LINGO_VOICE", ROOT / "voices" / "en_US-lessac-medium.onnx"))
@@ -237,7 +240,12 @@ async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 
         else:
             rest = [{"role": "user", "content": first}] + rest
         messages = rest
-    body = {"model": LLM_MODEL, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+    if LLM_REASONING:
+        # Reasoning tokens count against the limit, so leave room for the thinking too.
+        body = {"model": LLM_MODEL, "messages": messages, "reasoning_effort": LLM_REASONING,
+                "max_completion_tokens": max_tokens + 4000}
+    else:
+        body = {"model": LLM_MODEL, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
     if schema and LLM_JSON:  # the server forces the reply to match this JSON shape
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
     headers = {"Authorization": f"Bearer {LLM_KEY}"} if LLM_KEY else {}
