@@ -38,6 +38,9 @@ LLM_JSON = os.getenv("LINGO_LLM_JSON", "1") != "0"
 # For reasoning models (GPT-5, o-series): "minimal", "low", ... Sends reasoning_effort and
 # max_completion_tokens instead of temperature and max_tokens, which those models reject.
 LLM_REASONING = os.getenv("LINGO_LLM_REASONING", "").strip()
+# Extra JSON fields for every AI request, e.g. {"thinking": {"type": "disabled"}} for GLM.
+LLM_EXTRA = json.loads(os.getenv("LINGO_LLM_EXTRA", "") or "{}")
+LLM_TIMEOUT = float(os.getenv("LINGO_LLM_TIMEOUT", "120"))  # seconds per attempt
 VISION = os.getenv("LINGO_VISION", "1") != "0"
 WHISPER_MODEL = os.getenv("LINGO_WHISPER", "small")
 VOICE_PATH = Path(os.getenv("LINGO_VOICE", ROOT / "voices" / "en_US-lessac-medium.onnx"))
@@ -254,14 +257,24 @@ async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 
         body = {"model": LLM_MODEL, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
     if schema and LLM_JSON:  # the server forces the reply to match this JSON shape
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
+    body.update(LLM_EXTRA)
     headers = {"Authorization": f"Bearer {LLM_KEY}"} if LLM_KEY else {}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=5)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(LLM_TIMEOUT, connect=5)) as client:
             for wait in RETRY_WAITS:
                 r = await client.post(f"{LLM_BASE_URL}/chat/completions", json=body, headers=headers)
-                if r.status_code not in RETRY_STATUS or wait is None:
+                if r.status_code == 200:
+                    text = reply_text(r)
+                    if text:
+                        return text
+                    status = "an empty reply"
+                elif r.status_code in RETRY_STATUS:
+                    status = f"error {r.status_code}"
+                else:
                     break
-                print(f"[lingo] AI model busy ({r.status_code}); retrying in {wait}s")
+                if wait is None:
+                    break
+                print(f"[lingo] AI model gave {status}; retrying in {wait}s")
                 await asyncio.sleep(wait)
     except httpx.ConnectError:
         hint = f" Start Ollama and run: ollama pull {LLM_MODEL}" if "localhost" in LLM_BASE_URL else ""
@@ -270,11 +283,24 @@ async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 
         raise HTTPException(504, "The AI model took too long to answer. Try again in a moment.")
     if r.status_code != 200:
         print(f"[lingo] AI model error {r.status_code}: {r.text[:500]}")
-        raise HTTPException(502, "The AI model returned an error. Please try again in a moment.")
-    text = r.json()["choices"][0]["message"]["content"] or ""
+    raise HTTPException(502, "The AI model returned an error. Please try again in a moment.")
+
+
+def reply_text(r: httpx.Response) -> str:
+    """The spoken part of a chat reply; logs why when there is none."""
+    try:
+        choice = r.json()["choices"][0]
+        text = choice["message"].get("content") or ""
+    except (ValueError, KeyError, IndexError, TypeError):
+        print(f"[lingo] AI model sent an unreadable reply: {r.text[:300]}")
+        return ""
     # Some open models (Qwen3, DeepSeek-R1) think out loud first; never speak that part.
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
-    return text.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    if not text:
+        thought = choice["message"].get("reasoning_content") or choice["message"].get("reasoning") or ""
+        print(f"[lingo] AI model reply was empty (finish_reason={choice.get('finish_reason')}, "
+              f"thinking={len(thought)} chars, usage={r.json().get('usage')})")
+    return text
 
 
 def clean_for_speech(text: str) -> str:

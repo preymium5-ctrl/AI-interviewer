@@ -86,6 +86,8 @@ The website and the server are published separately:
   | `LINGO_LLM_SYSTEM` | `0` | Gemma on the Gemini API has no system role |
   | `LINGO_LLM_JSON` | `0` | ...and no JSON-schema mode |
   | `LINGO_LLM_REASONING` | `low` | Only for reasoning models such as GPT-5 (leave unset for Gemma) |
+  | `LINGO_LLM_EXTRA` | `{"thinking":{"type":"disabled"}}` | Extra JSON sent with every AI request (this one turns off GLM thinking) |
+  | `LINGO_LLM_TIMEOUT` | `120` | Seconds to wait for each AI reply before retrying |
   | `LINGO_ORIGINS` | `https://your-site.vercel.app` | The website allowed to call the server |
   | `LINGO_MAX_STARTS_PER_HOUR` | `10` | Interviews per visitor per hour |
 
