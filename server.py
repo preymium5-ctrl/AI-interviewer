@@ -230,6 +230,12 @@ What you can see:
 - If the notes say the camera is off, do not pretend to see them."""
 
 
+# Hosted gateways sometimes fail for a moment (rate limits, Cloudflare 52x). Try again
+# after these pauses (seconds); None marks the last attempt.
+RETRY_STATUS = {429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+RETRY_WAITS = (1.5, 4, None)
+
+
 async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 300,
               schema: dict | None = None) -> str:
     if not LLM_SYSTEM and messages and messages[0]["role"] == "system":
@@ -251,7 +257,12 @@ async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 
     headers = {"Authorization": f"Bearer {LLM_KEY}"} if LLM_KEY else {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=5)) as client:
-            r = await client.post(f"{LLM_BASE_URL}/chat/completions", json=body, headers=headers)
+            for wait in RETRY_WAITS:
+                r = await client.post(f"{LLM_BASE_URL}/chat/completions", json=body, headers=headers)
+                if r.status_code not in RETRY_STATUS or wait is None:
+                    break
+                print(f"[lingo] AI model busy ({r.status_code}); retrying in {wait}s")
+                await asyncio.sleep(wait)
     except httpx.ConnectError:
         hint = f" Start Ollama and run: ollama pull {LLM_MODEL}" if "localhost" in LLM_BASE_URL else ""
         raise HTTPException(503, "Can't reach the AI model." + hint)
