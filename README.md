@@ -88,6 +88,8 @@ The website and the server are published separately:
   | `LINGO_LLM_REASONING` | `low` | Only for reasoning models such as GPT-5 (leave unset for Gemma) |
   | `LINGO_LLM_EXTRA` | `{"thinking":{"type":"disabled"}}` | Extra JSON sent with every AI request (this one turns off GLM thinking) |
   | `LINGO_LLM_TIMEOUT` | `120` | Seconds to wait for each AI reply before retrying |
+  | `LINGO_COMPANY` | `Acme Robotics` | Company the candidate is interviewing with. When set, Lingo ends by asking "Do you have any questions about Acme Robotics?" |
+  | `LINGO_COMPANY_INFO` | `We build warehouse robots...` | What Lingo may say about the company (what you do, team, culture, work setup, perks). It never makes up anything beyond this |
   | `LINGO_ORIGINS` | `https://your-site.vercel.app` | The website allowed to call the server |
   | `LINGO_MAX_STARTS_PER_HOUR` | `10` | Interviews per visitor per hour |
 

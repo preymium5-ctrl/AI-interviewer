@@ -41,6 +41,11 @@ LLM_REASONING = os.getenv("LINGO_LLM_REASONING", "").strip()
 # Extra JSON fields for every AI request, e.g. {"thinking": {"type": "disabled"}} for GLM.
 LLM_EXTRA = json.loads(os.getenv("LINGO_LLM_EXTRA", "") or "{}")
 LLM_TIMEOUT = float(os.getenv("LINGO_LLM_TIMEOUT", "120"))  # seconds per attempt
+# The company the candidate is interviewing with. When set, the interview ends with
+# "Do you have any questions about <company>?", answered from COMPANY_INFO.
+COMPANY = os.getenv("LINGO_COMPANY", "").strip()[:100]
+COMPANY_INFO = os.getenv("LINGO_COMPANY_INFO", "").strip()[:6000]
+CLOSING_TURNS = 3  # how many of the candidate's questions Lingo answers before wrapping up
 VISION = os.getenv("LINGO_VISION", "1") != "0"
 WHISPER_MODEL = os.getenv("LINGO_WHISPER", "small")
 VOICE_PATH = Path(os.getenv("LINGO_VOICE", ROOT / "voices" / "en_US-lessac-medium.onnx"))
@@ -179,6 +184,9 @@ class Session:
     # Short text notes about what the camera showed. The pictures themselves are never stored.
     observations: list[str] = field(default_factory=list)
     used_observations: int = 0
+    # The closing part where the candidate asks about the company (see COMPANY).
+    closing: bool = False
+    closing_turns: int = 0
 
 
 SESSIONS: dict[str, Session] = {}
@@ -204,6 +212,29 @@ def get_session(sid: str) -> Session | None:
     return s
 
 
+def ending_rules(s: Session) -> str:
+    if not COMPANY:
+        return (f"- When you have asked enough questions, thank them, say the interview is over, and end\n"
+                f"  your message with the exact text {END_TOKEN}")
+    info = COMPANY_INFO or "(No details were given. Do not make any up.)"
+    return f"""- The candidate is interviewing to join {COMPANY}. You work there.
+- When you have asked enough questions, thank them for their answers and say that is all
+  your questions, then end your message with the exact text {END_TOKEN}. Do not say goodbye
+  yet: you will then ask whether they have any questions about {COMPANY}.
+- When the candidate asks about {COMPANY}, answer in one or two spoken sentences using only
+  the company details below. If the details do not cover it, say honestly that you don't have
+  that detail and the hiring team will follow up. Never invent facts, numbers or promises
+  about pay, offers or hiring decisions. Then ask if they have any other questions.
+- When they have no more questions, thank them, say goodbye, and end with {END_TOKEN}
+
+About {COMPANY}:
+{info}"""
+
+
+def closing_question() -> str:
+    return f"Before we wrap up, do you have any questions for me about {COMPANY}?"
+
+
 def system_prompt(s: Session) -> str:
     focus = f" Put extra weight on: {s.focus}." if s.focus else ""
     return f"""You are Lingo, a friendly but professional job interviewer on a live video call.
@@ -221,8 +252,7 @@ How you interview:
 - Listen to the answer. If it is vague or short, ask one natural follow-up before moving on.
 - You may briefly acknowledge an answer ("Thanks, that's helpful.") but do not grade it out loud.
 - If the candidate asks you something, answer briefly and continue.
-- When you have asked enough questions, thank them, say the interview is over, and end
-  your message with the exact text {END_TOKEN}
+{ending_rules(s)}
 
 What you can see:
 - You can see the candidate through their camera. Notes in square brackets after their words,
@@ -480,8 +510,14 @@ async def answer(session_id: str = Form(...), audio: UploadFile = File(...), cam
     s.camera_on = camera == "on" and VISION
     seen = s.used_observations
     note = camera_note(s)
-    if s.questions_asked >= s.total_questions + 2:  # hard stop, allows a couple of follow-ups
-        note += "\n[Time is up: thank the candidate, close the interview, and end with " + END_TOKEN + "]"
+    if s.closing:
+        if s.closing_turns + 1 >= CLOSING_TURNS:
+            note += ("\n[Time is up: answer briefly if they asked something, then thank them, say goodbye, "
+                     "and end with " + END_TOKEN + "]")
+    elif s.questions_asked >= s.total_questions + 2:  # hard stop, allows a couple of follow-ups
+        note += ("\n[Time is up: thank them for their answers, say that is all your questions, and end with "
+                 + END_TOKEN + "]") if COMPANY else (
+                 "\n[Time is up: thank the candidate, close the interview, and end with " + END_TOKEN + "]")
     s.messages.append({"role": "user", "content": heard + note})
 
     try:
@@ -491,9 +527,15 @@ async def answer(session_id: str = Form(...), audio: UploadFile = File(...), cam
         s.messages.pop()
         s.used_observations = seen
         raise
+    done = END_TOKEN in reply
+    if s.closing:
+        s.closing_turns += 1
+    elif done and COMPANY:
+        # The questions are over: before saying goodbye, invite the candidate's own questions.
+        reply = reply.replace(END_TOKEN, "").rstrip() + " " + closing_question()
+        s.closing, done = True, False
     s.messages.append({"role": "assistant", "content": reply})
     s.questions_asked += 1
-    done = END_TOKEN in reply
     s.finished = done
     save_session(session_id, s)
     return {"heard": heard, "reply": clean_for_speech(reply), "done": done}
@@ -528,6 +570,11 @@ async def feedback(req: EndRequest):
         for m in s.messages
         if m["role"] in ("assistant", "user") and not m["content"].startswith("(")
     )
+    closing_rule = ""
+    if s.closing:
+        closing_rule = ("\n- At the end the candidate was invited to ask questions about the company. Do not list "
+                        "that part in \"answers\". You may mention in a strength or tip whether their questions "
+                        "showed interest in the company.")
     prompt = f"""You are an expert hiring coach. Below is a transcript of a mock interview for a
 {s.level} {s.role} role. Give honest, specific, kind feedback to the candidate.
 
@@ -535,7 +582,7 @@ Rules:
 - Judge ONLY what the candidate actually said in the transcript. Never invent things they said.
 - Skip any question the candidate did not get to answer.
 - Give 2 to 4 strengths and 2 to 4 improvements.
-- Write to the candidate directly as "you". Never use he, she or their name.
+- Write to the candidate directly as "you". Never use he, she or their name.{closing_rule}
 
 Reply with ONLY a JSON object with these keys:
 - "score": a whole number from 1 to 10 for overall interview performance
