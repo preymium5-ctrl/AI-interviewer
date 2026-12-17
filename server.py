@@ -546,6 +546,9 @@ async def health():
             r = await client.get(f"{LLM_BASE_URL}/models", headers=headers)
             ids = [m.get("id", "") for m in r.json().get("data", [])] if r.status_code == 200 else []
             llm_ok = any(i == LLM_MODEL or i.endswith("/" + LLM_MODEL) for i in ids)
+            if not llm_ok:
+                note = f"{len(ids)} models: {', '.join(sorted(ids))[:3000]}" if ids else f"HTTP {r.status_code}"
+                print(f"[lingo] model {LLM_MODEL!r} not offered by {LLM_BASE_URL} ({note})")
     except Exception:  # noqa: BLE001
         pass
     return {"llm": llm_ok, "model": LLM_MODEL, "voice": VOICE_PATH.exists(), "vision": VISION}
