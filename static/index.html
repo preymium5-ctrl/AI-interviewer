@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lingo · AI Interview</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- 1. Lobby -->
+  <section id="lobby" class="screen active">
+    <div class="lobby-card">
+      <div class="lobby-preview">
+        <video id="previewVideo" autoplay muted playsinline></video>
+        <div class="preview-off" id="previewOff">Camera is off</div>
+      </div>
+      <form id="setupForm" class="lobby-form">
+        <h1>Ready for your interview?</h1>
+        <p class="muted">Lingo, your AI interviewer, will ask questions out loud and listen to your answers.</p>
+
+        <label>Your name<input name="name" placeholder="e.g. Alex" autocomplete="given-name" /></label>
+        <label>Role you're interviewing for<input name="role" value="Software Engineer" required /></label>
+        <div class="row">
+          <label>Level
+            <select name="level">
+              <option>entry-level</option>
+              <option selected>mid-level</option>
+              <option>senior</option>
+              <option>lead</option>
+            </select>
+          </label>
+          <label>Questions
+            <select name="questions">
+              <option>3</option><option>5</option><option selected>6</option><option>8</option><option>10</option>
+            </select>
+          </label>
+        </div>
+        <label>Focus on (optional)<input name="focus" placeholder="e.g. system design, React, leadership" /></label>
+
+        <p class="note">Lingo sees your camera to greet you and to coach you on eye contact and posture. Snapshots stay on this computer and are never saved to disk.</p>
+        <div id="healthMsg" class="health"></div>
+        <button type="submit" id="joinBtn" class="primary">Join call</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- 2. Call -->
+  <section id="call" class="screen">
+    <header class="call-top">
+      <span class="rec-dot"></span><span id="callTitle">Interview</span>
+      <span class="timer" id="timer">00:00</span>
+    </header>
+
+    <div class="stage">
+      <div class="tile ai-tile" id="aiTile">
+        <div class="tile-name">Lingo · AI Interviewer</div>
+        <div class="state-pill" id="aiState">Connecting…</div>
+      </div>
+
+      <div class="tile me-tile" id="meTile">
+        <video id="myVideo" autoplay muted playsinline></video>
+        <div class="cam-off" id="camOff">Camera off</div>
+        <div class="tile-name" id="myName">You</div>
+        <div class="mic-meter"><span id="micLevel"></span></div>
+      </div>
+    </div>
+
+    <div class="captions" id="captions"></div>
+
+    <footer class="controls">
+      <button class="ctl" id="micBtn" title="Mute / unmute"><span class="icon">🎙</span><span>Mic</span></button>
+      <button class="ctl" id="camBtn" title="Camera on / off"><span class="icon">📷</span><span>Camera</span></button>
+      <button class="ctl send" id="doneBtn" title="Send my answer now" disabled><span class="icon">✓</span><span>Done answering</span></button>
+      <button class="ctl hang" id="endBtn" title="End interview"><span class="icon">✆</span><span>End</span></button>
+    </footer>
+  </section>
+
+  <!-- 3. Report -->
+  <section id="report" class="screen">
+    <div class="report-card">
+      <h1>Your interview feedback</h1>
+      <div id="reportBody" class="report-body"><p class="muted">Lingo is writing your feedback…</p></div>
+      <details class="transcript"><summary>Full transcript</summary><pre id="transcriptText"></pre></details>
+      <button class="primary" onclick="location.reload()">Start another interview</button>
+    </div>
+  </section>
+
+  <script src="/static/avatar.js"></script>
+  <script src="/static/avatar-photo.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
