@@ -21,20 +21,33 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 ROOT = Path(__file__).parent
 
-LLM_BASE_URL = os.getenv("LINGO_LLM_URL", "http://localhost:11434/v1")
+LLM_BASE_URL = os.getenv("LINGO_LLM_URL", "http://localhost:11434/v1").rstrip("/")
 LLM_MODEL = os.getenv("LINGO_MODEL", "gemma3:4b")  # open model that can also see images
+LLM_KEY = os.getenv("LINGO_LLM_KEY", "")  # API key for a hosted model (not needed for Ollama)
+# Some hosted models (Gemma on the Gemini API) reject system messages or JSON-schema replies.
+LLM_SYSTEM = os.getenv("LINGO_LLM_SYSTEM", "1") != "0"
+LLM_JSON = os.getenv("LINGO_LLM_JSON", "1") != "0"
 VISION = os.getenv("LINGO_VISION", "1") != "0"
 WHISPER_MODEL = os.getenv("LINGO_WHISPER", "small")
 VOICE_PATH = Path(os.getenv("LINGO_VOICE", ROOT / "voices" / "en_US-lessac-medium.onnx"))
 
 END_TOKEN = "[END_INTERVIEW]"
+
+# Running on the web: which sites may call this server, where interviews are kept, and limits.
+ORIGINS = [o.strip() for o in os.getenv("LINGO_ORIGINS", "").split(",") if o.strip()]
+SESSION_DIR = Path(os.getenv("LINGO_SESSIONS", ROOT / "sessions"))
+MAX_STARTS_PER_HOUR = int(os.getenv("LINGO_MAX_STARTS_PER_HOUR", "10"))  # per visitor
+MAX_TTS_PER_HOUR = int(os.getenv("LINGO_MAX_TTS_PER_HOUR", "150"))  # per visitor
+MAX_AUDIO_BYTES = 15 * 1024 * 1024  # about 3 minutes of browser audio
+MAX_FRAMES = 40  # camera snapshots looked at per interview
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -55,6 +68,24 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Lingo AI Interviewer", lifespan=lifespan)
+if ORIGINS:
+    app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"], allow_headers=["*"])
+
+
+_hits: dict[tuple[str, str], list[float]] = {}
+
+
+def limit(request: Request, what: str, per_hour: int) -> None:
+    """A simple per-visitor limit, so one person can't run up the server and API bill."""
+    import time
+
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+    now = time.time()
+    recent = [t for t in _hits.get((ip, what), []) if now - t < 3600]
+    if len(recent) >= per_hour:
+        raise HTTPException(429, "You've reached the hourly limit. Please try again later.")
+    recent.append(now)
+    _hits[(ip, what)] = recent
 
 
 # ---------------------------------------------------------------- models ---
@@ -145,8 +176,7 @@ class Session:
 
 
 SESSIONS: dict[str, Session] = {}
-SESSION_DIR = ROOT / "sessions"
-SESSION_DIR.mkdir(exist_ok=True)
+SESSION_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def save_session(sid: str, s: Session) -> None:
@@ -199,21 +229,29 @@ What you can see:
 
 async def llm(messages: list[dict], temperature: float = 0.7, max_tokens: int = 300,
               schema: dict | None = None) -> str:
+    if not LLM_SYSTEM and messages and messages[0]["role"] == "system":
+        # Fold the instructions into the first user turn for models without a system role.
+        first, rest = messages[0]["content"], messages[1:]
+        if rest and rest[0]["role"] == "user" and isinstance(rest[0]["content"], str):
+            rest = [{"role": "user", "content": f"{first}\n\n{rest[0]['content']}"}] + rest[1:]
+        else:
+            rest = [{"role": "user", "content": first}] + rest
+        messages = rest
     body = {"model": LLM_MODEL, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
-    if schema:  # the server forces the reply to match this JSON shape
+    if schema and LLM_JSON:  # the server forces the reply to match this JSON shape
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
+    headers = {"Authorization": f"Bearer {LLM_KEY}"} if LLM_KEY else {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=5)) as client:
-            r = await client.post(f"{LLM_BASE_URL}/chat/completions", json=body)
+            r = await client.post(f"{LLM_BASE_URL}/chat/completions", json=body, headers=headers)
     except httpx.ConnectError:
-        raise HTTPException(
-            503,
-            f"Can't reach the AI model at {LLM_BASE_URL}. Start Ollama and run: ollama pull {LLM_MODEL}",
-        )
+        hint = f" Start Ollama and run: ollama pull {LLM_MODEL}" if "localhost" in LLM_BASE_URL else ""
+        raise HTTPException(503, "Can't reach the AI model." + hint)
     except httpx.TimeoutException:
         raise HTTPException(504, "The AI model took too long to answer. Try again in a moment.")
     if r.status_code != 200:
-        raise HTTPException(502, f"AI model error: {r.text[:300]}")
+        print(f"[lingo] AI model error {r.status_code}: {r.text[:500]}")
+        raise HTTPException(502, "The AI model returned an error. Please try again in a moment.")
     text = r.json()["choices"][0]["message"]["content"] or ""
     # Some open models (Qwen3, DeepSeek-R1) think out loud first; never speak that part.
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
@@ -332,13 +370,14 @@ class StartRequest(BaseModel):
 
 
 @app.post("/api/start")
-async def start(req: StartRequest):
+async def start(req: StartRequest, request: Request):
+    limit(request, "start", MAX_STARTS_PER_HOUR)
     s = Session(
-        role=req.role.strip() or "Software Engineer",
-        level=req.level,
-        name=req.name.strip(),
+        role=req.role.strip()[:80] or "Software Engineer",
+        level=req.level[:30],
+        name=req.name.strip()[:60],
         total_questions=max(2, min(req.questions, 15)),
-        focus=req.focus.strip(),
+        focus=req.focus.strip()[:200],
         camera_on=req.camera and VISION,
     )
     joined = "(The candidate has just joined the video call"
@@ -367,6 +406,8 @@ async def frame(req: FrameRequest):
     s = get_session(req.session_id)
     if not s:
         raise HTTPException(404, "Interview not found.")
+    if s.finished or len(s.observations) >= MAX_FRAMES:
+        return {"looking": False}
     if not s.camera_on:
         s.camera_on = True
         save_session(req.session_id, s)
@@ -378,9 +419,13 @@ async def answer(session_id: str = Form(...), audio: UploadFile = File(...), cam
     s = get_session(session_id)
     if not s:
         raise HTTPException(404, "Interview not found. Please start a new call.")
+    if s.finished:
+        raise HTTPException(409, "This interview has already ended.")
     stop_looking(session_id)
 
-    data = await audio.read()
+    data = await audio.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "That answer is too long. Please keep answers under 3 minutes.")
     # Run in a worker thread so the server stays responsive while Whisper works.
     heard = await asyncio.to_thread(transcribe, data)
 
@@ -407,7 +452,8 @@ class TTSRequest(BaseModel):
 
 
 @app.post("/api/tts")
-def tts(req: TTSRequest):
+def tts(req: TTSRequest, request: Request):
+    limit(request, "tts", MAX_TTS_PER_HOUR)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
         voice().synthesize_wav(req.text[:2000], wav)
@@ -487,12 +533,14 @@ what you noticed and what to do about it. Speak to the candidate as "you", and n
 async def health():
     llm_ok = False
     try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            r = await client.get(f"{LLM_BASE_URL}/models")
-            llm_ok = r.status_code == 200 and any(m.get("id") == LLM_MODEL for m in r.json().get("data", []))
+        headers = {"Authorization": f"Bearer {LLM_KEY}"} if LLM_KEY else {}
+        async with httpx.AsyncClient(timeout=5) as client:
+            r = await client.get(f"{LLM_BASE_URL}/models", headers=headers)
+            ids = [m.get("id", "") for m in r.json().get("data", [])] if r.status_code == 200 else []
+            llm_ok = any(i == LLM_MODEL or i.endswith("/" + LLM_MODEL) for i in ids)
     except Exception:  # noqa: BLE001
         pass
-    return {"llm": llm_ok, "model": LLM_MODEL, "llm_url": LLM_BASE_URL, "voice": VOICE_PATH.exists(), "vision": VISION}
+    return {"llm": llm_ok, "model": LLM_MODEL, "voice": VOICE_PATH.exists(), "vision": VISION}
 
 
 class FreshStatic(StaticFiles):
@@ -515,4 +563,4 @@ def index():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", 8000)))
+    uvicorn.run(app, host=os.getenv("LINGO_HOST", "127.0.0.1"), port=int(os.getenv("PORT", 8000)), proxy_headers=True)

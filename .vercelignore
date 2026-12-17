@@ -1,0 +1,8 @@
+server.py
+requirements.txt
+Dockerfile
+.dockerignore
+start.ps1
+tools
+voices
+sessions

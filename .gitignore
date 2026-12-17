@@ -16,3 +16,4 @@ tools/faces/
 tools/scratch/
 .claude/
 *.log
+dist/

@@ -2,6 +2,9 @@
 // Flow: AI speaks -> we listen until you stop talking -> send audio -> AI replies -> repeat.
 
 const $ = (id) => document.getElementById(id);
+// Where the Lingo server lives. Empty means "this same site" (running locally); the published
+// site sets it in static/config.js.
+const API = (window.LINGO_API || "").replace(/\/$/, "");
 
 const SILENCE_MS = 1800;      // pause length that means "I'm done answering"
 const MIN_SPEECH_MS = 700;    // ignore coughs / clicks shorter than this
@@ -53,8 +56,8 @@ function setHealth(msg, ok) {
 
 async function checkHealth() {
   try {
-    const h = await (await fetch("/api/health")).json();
-    if (!h.llm) setHealth(`AI model "${h.model}" isn't running yet. Start Ollama and run: ollama pull ${h.model}`, false);
+    const h = await (await fetch(API + "/api/health")).json();
+    if (!h.llm) setHealth(API ? "The interviewer is unavailable right now. Please try again later." : `AI model "${h.model}" isn't running yet. Start Ollama and run: ollama pull ${h.model}`, false);
     else setHealth(`Interviewer ready (${h.model})`, true);
   } catch {
     setHealth("Can't reach the Lingo server.", false);
@@ -176,7 +179,7 @@ async function finishAnswer() {
     fd.append("session_id", sessionId);
     fd.append("audio", blob, "answer.webm");
     fd.append("camera", cameraOn() ? "on" : "off");
-    const res = await fetch("/api/answer", { method: "POST", body: fd });
+    const res = await fetch(API + "/api/answer", { method: "POST", body: fd });
     if (res.status === 404) return interviewLost();
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || "Server error");
     const data = await res.json();
@@ -208,7 +211,7 @@ async function speak(text) {
   caption("Lingo", text);
   setAi("thinking", "Thinking…");
   try {
-    const res = await fetch("/api/tts", {
+    const res = await fetch(API + "/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
@@ -344,7 +347,7 @@ function cameraOn() {
 function sendFrame() {
   const image = snapshot();
   if (!image || !sessionId || ended) return;
-  fetch("/api/frame", {
+  fetch(API + "/api/frame", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, image }),
@@ -371,7 +374,7 @@ function pickMime() {
   return "";
 }
 async function api(path, body) {
-  const res = await fetch(path, {
+  const res = await fetch(API + path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

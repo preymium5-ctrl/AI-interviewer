@@ -70,3 +70,23 @@ The Piper voice isn't stored in this repository. Download both files into `voice
 - https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
 
 Check the voice's model card for its license before using it in a public product.
+
+## Publishing (Vercel + Railway)
+
+The website and the server are published separately:
+
+- **Railway** runs `server.py` from the `Dockerfile` (speech to text, voice, interview logic, saved
+  interviews). Attach a volume at `/data` so interviews survive redeploys. Settings:
+
+  | Variable | Example | What it does |
+  |---|---|---|
+  | `LINGO_LLM_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Hosted, OpenAI-compatible model API |
+  | `LINGO_MODEL` | `gemma-3-27b-it` | The model to use |
+  | `LINGO_LLM_KEY` | *(your API key)* | Add it yourself in Railway's Variables tab |
+  | `LINGO_LLM_SYSTEM` | `0` | Gemma on the Gemini API has no system role |
+  | `LINGO_LLM_JSON` | `0` | ...and no JSON-schema mode |
+  | `LINGO_ORIGINS` | `https://your-site.vercel.app` | The website allowed to call the server |
+  | `LINGO_MAX_STARTS_PER_HOUR` | `10` | Interviews per visitor per hour |
+
+- **Vercel** builds the static site with `vercel-build.sh` (see `vercel.json`). Set
+  `LINGO_API_URL` to the Railway server's address, e.g. `https://lingo-server.up.railway.app`.

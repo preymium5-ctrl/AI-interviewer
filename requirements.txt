@@ -1,6 +1,7 @@
-fastapi
-uvicorn[standard]
-httpx
-python-multipart
-faster-whisper
-piper-tts
+fastapi>=0.168
+uvicorn[standard]>=0.58
+httpx>=0.29
+python-multipart>=0.0.34
+faster-whisper>=1.2.1
+av>=19.1
+piper-tts>=1.9.2
