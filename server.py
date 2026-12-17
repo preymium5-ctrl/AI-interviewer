@@ -441,12 +441,19 @@ async def answer(session_id: str = Form(...), audio: UploadFile = File(...), cam
         return {"heard": "", "reply": "Sorry, I didn't catch that. Could you say it again?", "done": False, "retry": True}
 
     s.camera_on = camera == "on" and VISION
+    seen = s.used_observations
     note = camera_note(s)
     if s.questions_asked >= s.total_questions + 2:  # hard stop, allows a couple of follow-ups
         note += "\n[Time is up: thank the candidate, close the interview, and end with " + END_TOKEN + "]"
     s.messages.append({"role": "user", "content": heard + note})
 
-    reply = await llm(s.messages)
+    try:
+        reply = await llm(s.messages)
+    except BaseException:
+        # No reply came back, so undo this turn: a retry must not add the answer twice.
+        s.messages.pop()
+        s.used_observations = seen
+        raise
     s.messages.append({"role": "assistant", "content": reply})
     s.questions_asked += 1
     done = END_TOKEN in reply
